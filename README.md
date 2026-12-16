@@ -6,7 +6,7 @@ exact sliding-window log. One `RateLimiter` tracks request counts per key
 call plus a ready-to-use `net/http` middleware.
 
 ```go
-import "github.com/lion24/ratelimit"
+import "github.com/kosmera/ratelimit"
 
 limiter := ratelimit.NewRateLimiter(100, time.Minute) // 100 req/min per key
 
@@ -19,7 +19,7 @@ if !d.Allowed {
 ## Install
 
 ```sh
-go get github.com/lion24/ratelimit
+go get github.com/kosmera/ratelimit
 ```
 
 Requires Go 1.22 or later. No dependencies outside the standard library.
@@ -145,7 +145,7 @@ Measured on an Apple M1 (`go test -bench=. -benchmem -run=^$ ./...`):
 ```
 goos: darwin
 goarch: arm64
-pkg: github.com/lion24/ratelimit
+pkg: github.com/kosmera/ratelimit
 cpu: Apple M1
 BenchmarkAllow_SingleKey-8               3189973   355.6 ns/op    132 B/op   0 allocs/op
 BenchmarkAllow_MultiKey_WithEviction-8    692928  2027 ns/op     1841 B/op   2 allocs/op

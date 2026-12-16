@@ -21,7 +21,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lion24/ratelimit"
+	"github.com/kosmera/ratelimit"
 )
 
 // knownAPIKeys stands in for your real key store (a database, a secrets

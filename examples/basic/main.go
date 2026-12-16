@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/lion24/ratelimit"
+	"github.com/kosmera/ratelimit"
 )
 
 func main() {

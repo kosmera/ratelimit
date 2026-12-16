@@ -15,7 +15,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lion24/ratelimit"
+	"github.com/kosmera/ratelimit"
 )
 
 func main() {

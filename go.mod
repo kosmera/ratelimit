@@ -1,3 +1,3 @@
-module github.com/lion24/ratelimit
+module github.com/kosmera/ratelimit
 
 go 1.22

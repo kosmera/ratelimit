@@ -1,6 +1,6 @@
 # Examples
 
-Runnable programs demonstrating `github.com/lion24/ratelimit`. Each is a
+Runnable programs demonstrating `github.com/kosmera/ratelimit`. Each is a
 standalone `package main` under this directory, part of the module's own
 `go.mod` (no extra dependencies needed) — run it with `go run` from the
 repository root.

@@ -11,7 +11,7 @@ no Makefile, no external linter config, nothing to install beyond the Go
 toolchain itself.
 
 ```sh
-git clone https://github.com/lion24/ratelimit
+git clone https://github.com/kosmera/ratelimit
 cd ratelimit
 go build ./...
 go test ./...
