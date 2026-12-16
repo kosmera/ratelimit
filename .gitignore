@@ -1,0 +1,23 @@
+# Compiled binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/ratelimit
+/basic
+/http-middleware
+/custom-key
+
+# Test and coverage output
+*.test
+*.out
+coverage.html
+
+# Editor/IDE
+.idea/
+.vscode/
+*.swp
+
+# OS cruft
+.DS_Store
