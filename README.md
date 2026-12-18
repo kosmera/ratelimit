@@ -1,5 +1,7 @@
 # ratelimit
 
+[![CI](https://github.com/kosmera/ratelimit/actions/workflows/ci.yml/badge.svg)](https://github.com/kosmera/ratelimit/actions/workflows/ci.yml)
+
 A small, in-process rate limiter for Go, built around an exact
 sliding-window log. One `RateLimiter` tracks request counts per key (IP,
 API token, user ID — whatever you pass in) and exposes an `Allow` call, a

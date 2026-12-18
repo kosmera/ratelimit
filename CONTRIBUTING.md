@@ -20,7 +20,10 @@ go test ./...
 
 ## Before opening a PR
 
-Run, in order:
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these
+checks on every push to `main` and every pull request, plus a tidiness
+check on `go.mod`/`go.sum` and cross-compilation for 32-bit and other
+architectures. Run them locally first, in order:
 
 ```sh
 gofmt -l .          # should print nothing; if it does, run `gofmt -w .`
