@@ -1,9 +1,12 @@
 # ratelimit
 
-A small, dependency-free, in-process rate limiter for Go, built around an
-exact sliding-window log. One `RateLimiter` tracks request counts per key
-(IP, API token, user ID — whatever you pass in) and exposes an `Allow`
-call plus a ready-to-use `net/http` middleware.
+A small, in-process rate limiter for Go, built around an exact
+sliding-window log. One `RateLimiter` tracks request counts per key (IP,
+API token, user ID — whatever you pass in) and exposes an `Allow` call, a
+ready-to-use `net/http` middleware, and [optional Prometheus
+metrics](#metrics). The core package has no dependencies outside the
+standard library — see [Install](#install) for the one caveat that comes
+with the optional metrics subpackage.
 
 ```go
 import "github.com/kosmera/ratelimit"
@@ -22,7 +25,22 @@ if !d.Allowed {
 go get github.com/kosmera/ratelimit
 ```
 
-Requires Go 1.22 or later. No dependencies outside the standard library.
+Requires Go 1.26 or later. The `ratelimit` package itself has no
+dependencies outside the standard library; the optional
+[`ratelimit/prometheus`](#metrics) subpackage is the one thing in this repo
+that pulls in a third-party module (`prometheus/client_golang`). Because
+this repo is a single Go module with one `go.mod`, that subpackage's
+requirements apply to everyone who imports the module, even if you never
+import `ratelimit/prometheus`:
+
+- **Go version:** the module needs Go 1.26 or later.
+- **Dependency versions:** `go.mod`'s requirements (`client_golang`,
+  `golang.org/x/sys`, `google.golang.org/protobuf`, ...) become minimum
+  versions in your own build. If your project pins an older
+  `golang.org/x/sys`, for example, adding this module raises it.
+
+No Prometheus code is compiled into your binary unless you import
+`ratelimit/prometheus`; only the version requirements carry over.
 
 ## Why a sliding window log
 
@@ -83,6 +101,8 @@ type Decision struct {
     ResetAt    time.Time     // when the oldest counted hit falls out of the window
 }
 
+func (l *RateLimiter) Stats() Stats // cumulative counts + current key count, see Metrics
+
 func ClientIPKey(r *http.Request) string // key function using r.RemoteAddr
 func Middleware(limiter *RateLimiter, keyFn func(*http.Request) string) func(http.Handler) http.Handler
 ```
@@ -129,10 +149,58 @@ rolling-window math (trim-by-cutoff, compare against `limit`) can be
 reimplemented as a Redis Lua script keyed on the client, so the check-and-
 increment stays atomic across replicas.
 
+## Metrics
+
+`RateLimiter.Stats()` returns a cheap, dependency-free snapshot —
+cumulative allowed/rejected counts, evicted-key count, and the current
+number of tracked keys — with no per-key breakdown, since a key normally
+comes from untrusted input and would otherwise let a client grow your
+metrics' cardinality without bound. Poll it however you like: a log line,
+a health check, your own metrics system.
+
+For Prometheus specifically, the optional `ratelimit/prometheus`
+subpackage turns that into a ready `/metrics` handler:
+
+```go
+import (
+    "github.com/kosmera/ratelimit"
+    ratelimitprometheus "github.com/kosmera/ratelimit/prometheus"
+)
+
+limiter := ratelimit.NewRateLimiter(100, time.Minute)
+mux.Handle("/metrics", ratelimitprometheus.Handler(limiter, "public"))
+```
+
+This exposes `ratelimit_allowed_total`, `ratelimit_rejected_total`,
+`ratelimit_evicted_keys_total`, and `ratelimit_tracked_keys` — each
+carrying a constant `limiter` label set to the name you pass in, so
+several limiters (say, a lenient one and a strict one for an expensive
+route) show up distinctly in the same scrape — alongside the standard Go
+runtime/process collectors (goroutines, memory, GC, CPU). If you already
+run your own `prometheus.Registry`, register
+`ratelimitprometheus.NewCollector(limiter, name)` into it directly instead
+of using `Handler`.
+
+Two things to get right wherever you mount it:
+
+- **Don't rate-limit `/metrics` with the same limiter it's reporting on.**
+  If `Middleware` wraps the route `/metrics` is served from, a scrape
+  competes for the very quota it's measuring. Keep `/metrics` on a path
+  that bypasses that `Middleware`, as
+  [`examples/prometheus-metrics`](examples/prometheus-metrics) does.
+- **Don't expose `/metrics` to the public internet.** It isn't
+  authenticated and isn't rate-limited (per the point above); treat it like
+  any other operational endpoint — bind it to a private address, put it
+  behind your own auth, or keep it off your public ingress.
+
+Because this repo is one Go module, the subpackage's requirements apply
+to the whole module whether or not you import it — see
+[Install](#install).
+
 ## Examples
 
 See [`examples/`](examples) for runnable programs: basic usage, the HTTP
-middleware, and a custom per-request key function.
+middleware, a custom per-request key function, and Prometheus metrics.
 
 ## Benchmarks
 
@@ -140,18 +208,16 @@ middleware, and a custom per-request key function.
 go test -bench=. -benchmem -run=^$ ./...
 ```
 
-Measured on an Apple M1 (`go test -bench=. -benchmem -run=^$ ./...`):
+Medians of 8 runs on an Apple M1 (8 cores), Go 1.26, summarized with
+[`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat):
 
 ```
-goos: darwin
-goarch: arm64
-pkg: github.com/kosmera/ratelimit
-cpu: Apple M1
-BenchmarkAllow_SingleKey-8               3189973   355.6 ns/op    132 B/op   0 allocs/op
-BenchmarkAllow_MultiKey_WithEviction-8    692928  2027 ns/op     1841 B/op   2 allocs/op
-BenchmarkAllow_Parallel_SingleKey-8      1413513   839.2 ns/op    121 B/op   0 allocs/op
-BenchmarkAllow_Parallel_MultiKey-8       2807764   454.4 ns/op     68 B/op   0 allocs/op
-BenchmarkAllow_SteadyState_AuthLimit-8   5651408   185.4 ns/op      0 B/op   0 allocs/op
+                               sec/op         B/op   allocs/op
+Allow_SingleKey-8              279.8n ±  5%    143    0
+Allow_MultiKey_WithEviction-8  1.043µ ±  5%  1.8Ki    2
+Allow_Parallel_SingleKey-8     515.3n ± 13%    130    0
+Allow_Parallel_MultiKey-8      368.5n ±  9%     56    0
+Allow_SteadyState_AuthLimit-8  133.5n ±  1%      0    0
 ```
 
 `BenchmarkAllow_SteadyState_AuthLimit` is the representative number for a
@@ -171,6 +237,21 @@ the amortized cost of that slice growing via `append`, not steady-state
 allocation. They measure raw call cost and lock contention.
 Numbers will vary by hardware and by how full the per-key hit slice is;
 re-run the benchmarks on your own target hardware before relying on them.
+
+### Cost of metrics
+
+Keeping the `Stats` counters costs nothing measurable: compared with the
+same benchmarks before metrics were added, interleaved over 8 runs each at
+1, 4 and 8 CPUs, none of the 15 results changed significantly (geomean
++0.25%). Each shard counts its own traffic under the lock `Allow` already
+holds, so there is no counter shared between cores.
+
+Serving `/metrics` costs about 150 µs and 130 KiB of allocation per scrape
+(`BenchmarkHandler_Scrape` in `ratelimit/prometheus`), mostly from the Go
+runtime and process collectors. Scraping every 1 ms, about 15,000 times
+more often than a typical 15 s Prometheus interval, moved concurrent
+`Allow` from 344 ns to 354 ns, which is within noise (p = 0.13,
+`BenchmarkAllow_Parallel_WhileScraping`).
 
 ## Testing
 

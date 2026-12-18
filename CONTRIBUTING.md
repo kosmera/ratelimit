@@ -1,12 +1,13 @@
 # Contributing
 
-Thanks for considering a contribution. This is a small, single-package
-library, so the bar is: keep it simple, keep it dependency-free, and back
+Thanks for considering a contribution. This is a small library — a core
+`ratelimit` package plus an optional `ratelimit/prometheus` subpackage — so
+the bar is: keep it simple, keep the core package dependency-free, and back
 behavioral changes with tests.
 
 ## Getting set up
 
-You need Go 1.22 or later (see `go.mod`). There's no other tooling —
+You need Go 1.26 or later (see `go.mod`). There's no other tooling —
 no Makefile, no external linter config, nothing to install beyond the Go
 toolchain itself.
 
@@ -39,9 +40,16 @@ go test -bench=. -benchmem -run=^$ ./...
 
 ## Guidelines
 
-- **No new dependencies.** The library itself only uses the standard
-  library. Keep it that way — it's a large part of why people pick it up.
-- **Match the existing style.** One package, no abstractions introduced
+- **No new dependencies in the core `ratelimit` package.** It only uses the
+  standard library — keep it that way, it's a large part of why people pick
+  it up. The one deliberate exception is the optional
+  `ratelimit/prometheus` subpackage, which depends on
+  `prometheus/client_golang`; because this repo is a single module, that
+  dependency's own Go version requirement sets the floor for the whole
+  module (see `go.mod`), even for code that never imports
+  `ratelimit/prometheus`. Don't add a second such subpackage without
+  raising it first — each one raises that same shared floor.
+- **Match the existing style.** No abstractions introduced
   "for later." Every exported declaration has a doc comment
   (it's what pkg.go.dev shows); keep it that way for anything you add.
 - **Test behavior, not implementation.** `ratelimit_test.go` uses a fake

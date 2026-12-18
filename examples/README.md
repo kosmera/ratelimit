@@ -2,14 +2,17 @@
 
 Runnable programs demonstrating `github.com/kosmera/ratelimit`. Each is a
 standalone `package main` under this directory, part of the module's own
-`go.mod` (no extra dependencies needed) — run it with `go run` from the
-repository root.
+`go.mod` — run it with `go run` from the repository root. `prometheus-metrics`
+is the one that pulls in a third-party dependency (`prometheus/client_golang`,
+via the optional `ratelimit/prometheus` subpackage); the rest use only the
+standard library.
 
 | Example | What it shows |
 | --- | --- |
 | [`basic`](basic) | The `Allow` / `Decision` API directly, no HTTP: allow, reject, `RetryAfter`, recovery, per-key isolation. |
 | [`http-middleware`](http-middleware) | Dropping `ratelimit.Middleware` into a plain `net/http` server keyed by client IP. |
 | [`custom-key`](custom-key) | Writing your own key function (a validated API key with an IP fallback) and running separate limiters per route. |
+| [`prometheus-metrics`](prometheus-metrics) | Adding a `/metrics` endpoint with `ratelimit/prometheus`, kept outside the rate-limited routes. |
 
 ## Running
 
@@ -17,8 +20,9 @@ repository root.
 go run ./examples/basic
 ```
 
-`http-middleware` and `custom-key` both listen on `:8080`, so run only one
-at a time — stop the previous server (Ctrl-C) before starting the other.
+`http-middleware`, `custom-key`, and `prometheus-metrics` all listen on
+`:8080`, so run only one at a time — stop the previous server (Ctrl-C)
+before starting the next.
 
 ```sh
 # in one terminal:
@@ -33,6 +37,14 @@ go run ./examples/custom-key
 # in another:
 curl -i http://localhost:8080/public
 curl -i -H 'X-API-Key: demo-key-1' http://localhost:8080/public
+```
+
+```sh
+# in one terminal:
+go run ./examples/prometheus-metrics
+# in another:
+for i in $(seq 1 7); do curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/hello; done
+curl http://localhost:8080/metrics | grep ^ratelimit_
 ```
 
 ## Benchmarks

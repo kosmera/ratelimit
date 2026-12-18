@@ -58,8 +58,21 @@ type shard struct {
 	// release buckets on delete, so evictSample compares against it to spot
 	// a map that has become mostly empty and rebuild it.
 	peak int
-	_    [cacheLinePadSize - (unsafe.Sizeof(sync.Mutex{}) + unsafe.Sizeof(map[string]*entry(nil)) + unsafe.Sizeof(int(0)))]byte
+	// allowed, rejected and evicted are this shard's share of Stats. They are
+	// plain fields guarded by mu, which Allow already holds, rather than
+	// limiter-wide atomics: a single shared counter would be written by
+	// every Allow on every core, bouncing one cache line between them and
+	// undoing the isolation the per-shard padding exists to provide.
+	allowed  uint64
+	rejected uint64
+	evicted  uint64
+	_        [cacheLinePadSize - (unsafe.Sizeof(sync.Mutex{}) + unsafe.Sizeof(map[string]*entry(nil)) + unsafe.Sizeof(int(0)) + 3*unsafe.Sizeof(uint64(0)))]byte
 }
+
+// Compile-time check that shard fills whole cache lines, so adjacent shards
+// in the backing array never share one. If you add a field to shard and this
+// fails to compile, add the field's size to the padding expression above.
+var _ = [1]struct{}{}[unsafe.Sizeof(shard{})%cacheLinePadSize]
 
 // RateLimiter limits how many requests each key may make in a rolling
 // window. Create one with NewRateLimiter; the zero value is not usable.
@@ -71,6 +84,54 @@ type RateLimiter struct {
 	window          time.Duration
 	evictSampleSize int
 	now             func() time.Time
+}
+
+// Stats is a point-in-time snapshot of a RateLimiter's own activity, for
+// polling periodically (a /metrics endpoint, a health check, a log line,
+// ...); see the ratelimit/prometheus subpackage for a ready-made Prometheus
+// collector built on it. Keeping these counts costs Allow one increment of a
+// field in memory it already holds locked, and nothing shared across shards.
+//
+// These counts describe the limiter's behavior, not any one key: there is
+// deliberately no per-key breakdown, since a key normally comes from
+// untrusted input (a client IP, a header) and exposing it as a metric label
+// would let a client grow your metrics' cardinality without bound.
+type Stats struct {
+	// AllowedTotal is the cumulative number of Allow calls that returned
+	// Allowed == true, across every key, since the limiter was created.
+	AllowedTotal uint64
+	// RejectedTotal is the cumulative number of Allow calls that returned
+	// Allowed == false.
+	RejectedTotal uint64
+	// EvictedTotal is the cumulative number of idle keys removed from memory.
+	// An idle key is only removed once a later Allow on the same shard
+	// happens to sample it, so under light traffic this lags behind the
+	// number of keys that have gone idle.
+	EvictedTotal uint64
+	// TrackedKeys is the number of keys currently resident in memory, as of
+	// the moment Stats was called. Unlike the Total fields, it is not
+	// cumulative and can go up or down between calls.
+	TrackedKeys int
+}
+
+// Stats returns a snapshot of the limiter's cumulative counters and current
+// key count. It locks each shard in turn, one at a time, just long enough to
+// read four fields, so a concurrent Allow waits at most that long; it's cheap
+// enough for every scrape of a metrics endpoint, but not meant for every
+// request. Shards are read one after another, so the totals are not an
+// atomic cross-shard snapshot, but each is monotonic across calls.
+func (l *RateLimiter) Stats() Stats {
+	var st Stats
+	for i := range l.shards {
+		s := &l.shards[i]
+		s.mu.Lock()
+		st.AllowedTotal += s.allowed
+		st.RejectedTotal += s.rejected
+		st.EvictedTotal += s.evicted
+		st.TrackedKeys += len(s.keys)
+		s.mu.Unlock()
+	}
+	return st
 }
 
 // NewRateLimiter returns a RateLimiter that allows each key at most limit
@@ -164,6 +225,7 @@ func (l *RateLimiter) Allow(key string) Decision {
 	}
 
 	if len(e.hits) >= l.limit {
+		s.rejected++
 		resetAt := e.hits[0].Add(l.window)
 		return Decision{
 			Allowed:    false,
@@ -174,6 +236,7 @@ func (l *RateLimiter) Allow(key string) Decision {
 		}
 	}
 
+	s.allowed++
 	e.hits = append(e.hits, now)
 	return Decision{
 		Allowed:   true,
@@ -198,6 +261,7 @@ func (l *RateLimiter) evictSample(s *shard, now time.Time) {
 	for k, e := range s.keys {
 		if e.lastSeen.Before(cutoff) {
 			delete(s.keys, k)
+			s.evicted++
 		}
 		checked++
 		if checked >= l.evictSampleSize {

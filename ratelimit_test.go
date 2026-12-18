@@ -321,3 +321,96 @@ func TestRateLimiter_ConcurrentAccess(t *testing.T) {
 		t.Fatalf("expected exactly 50 allowed requests under concurrency, got %d", got)
 	}
 }
+
+func TestRateLimiter_Stats(t *testing.T) {
+	l, now := newTestLimiter(2, time.Minute)
+	// One shard so sampled eviction below is deterministic, as in
+	// TestRateLimiter_SampledEviction.
+	l.shards = []shard{{keys: make(map[string]*entry)}}
+	l.shardMask = 0
+
+	if got := l.Stats(); got != (Stats{}) {
+		t.Fatalf("expected zero Stats on a fresh limiter, got %+v", got)
+	}
+
+	// 2 allowed, 1 rejected, on one key.
+	l.Allow("client-a")
+	l.Allow("client-a")
+	l.Allow("client-a")
+
+	// A second key, allowed once, contributes to the same cumulative totals.
+	l.Allow("client-b")
+
+	if got := l.Stats(); got.AllowedTotal != 3 || got.RejectedTotal != 1 || got.TrackedKeys != 2 {
+		t.Fatalf("expected allowed=3 rejected=1 keys=2, got %+v", got)
+	}
+
+	for i := 0; i < 10; i++ {
+		l.Allow(fmt.Sprintf("stale-%d", i))
+	}
+	*now = now.Add(2 * time.Minute)
+	// One Allow() call samples up to evictSampleSize (16) keys, so this
+	// single call evicts all 12 stale keys (client-a, client-b and the 10
+	// above) and adds its own.
+	l.Allow("trigger")
+
+	got := l.Stats()
+	if got.EvictedTotal != 12 {
+		t.Fatalf("expected 12 evicted keys, got %d (%+v)", got.EvictedTotal, got)
+	}
+	if got.TrackedKeys != 1 {
+		t.Fatalf("expected 1 tracked key after eviction, got %d (%+v)", got.TrackedKeys, got)
+	}
+	// Cumulative counters keep counting the requests of evicted keys.
+	if got.AllowedTotal != 3+10+1 || got.RejectedTotal != 1 {
+		t.Fatalf("expected allowed=14 rejected=1 after eviction, got %+v", got)
+	}
+}
+
+// TestRateLimiter_Stats_SurvivesShardRebuild checks that the per-shard
+// counters are not lost when evictSample rebuilds a drained shard's map.
+func TestRateLimiter_Stats_SurvivesShardRebuild(t *testing.T) {
+	l, now := newTestLimiter(1, time.Minute)
+	l.shards = []shard{{keys: make(map[string]*entry)}}
+	l.shardMask = 0
+
+	const flood = 4 * shrinkMinPeak
+	for i := 0; i < flood; i++ {
+		l.Allow(fmt.Sprintf("flood-%d", i))
+	}
+	*now = now.Add(2 * time.Minute)
+	for i := 0; i < flood && l.totalKeys() > 1; i++ {
+		l.Allow("active")
+	}
+	if l.shards[0].peak >= flood/4 {
+		t.Fatalf("test setup: expected the shard map to have been rebuilt, peak %d", l.shards[0].peak)
+	}
+
+	got := l.Stats()
+	// flood allowed + 1 allowed for "active", the rest of its calls rejected.
+	if got.AllowedTotal != flood+1 {
+		t.Fatalf("expected allowed=%d after rebuild, got %+v", flood+1, got)
+	}
+	if got.EvictedTotal != flood {
+		t.Fatalf("expected evicted=%d after rebuild, got %+v", flood, got)
+	}
+}
+
+func TestRateLimiter_Stats_ConcurrentAccess(t *testing.T) {
+	l := NewRateLimiter(1_000_000, time.Minute)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 200; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			l.Allow(fmt.Sprintf("client-%d", id))
+			_ = l.Stats() // concurrent readers must not race with Allow
+		}(i)
+	}
+	wg.Wait()
+
+	if got := l.Stats(); got.AllowedTotal != 200 || got.TrackedKeys != 200 {
+		t.Fatalf("expected allowed=200 keys=200, got %+v", got)
+	}
+}
